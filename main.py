@@ -7,10 +7,22 @@ from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
+from bedrock_agentcore.runtime import BedrockAgentCoreApp
 
 # Load environment variables
 load_dotenv()
 
+# Initialize Bedrock Agent Core App
+app = BedrockAgentCoreApp()
+
+# Global agent instance for reuse
+_agent_instance = None
+
+def get_agent():
+    global _agent_instance
+    if _agent_instance is None:
+        _agent_instance = RAGAgentGemini()
+    return _agent_instance
 
 class RAGAgentGemini:
     def __init__(self, knowledge_file="knowledge_base.txt"):
@@ -72,10 +84,8 @@ class RAGAgentGemini:
         llm = ChatGoogleGenerativeAI(
             model="gemini-3-flash-preview"
         )
-
         
         # Create prompt template
-        # Updated to be more general and include history
         template = """You are a helpful assistant. 
         
 First, search your memory (the following context and chat history) to answer the question.
@@ -94,11 +104,10 @@ Answer:"""
         
         prompt = ChatPromptTemplate.from_template(template)
         
-        # Create RAG chain
+        # Chain that handles history and retrieval
         def format_docs(docs):
             return "\n\n".join(doc.page_content for doc in docs)
-        
-        # Chain that handles history and retrieval
+
         self.rag_chain = (
             {
                 "context": lambda x: format_docs(retriever.invoke(x["question"])),
@@ -121,7 +130,6 @@ Answer:"""
         history_str = "\n".join([f"{msg['role']}: {msg['content']}" for msg in self.chat_history])
         
         # Get answer
-        # We invoke with a dictionary containing question and the formatted history
         answer = self.rag_chain.invoke({
             "question": question,
             "history": history_str
@@ -162,11 +170,34 @@ Answer:"""
                 result = self.query(question)
                 print(f"🤖 Agent: {result['answer']}\n")
                 if result['source_documents']:
-                    # We only show source count, not forcing the user to think it MUST come from docs
                     print(f"📚 Context used: {len(result['source_documents'])} docs retrieved (if relevant)\n")
                 print("-" * 60 + "\n")
             except Exception as e:
                 print(f"❌ Error: {e}\n")
+
+
+# Entrypoint for Bedrock Agent Core
+@app.entrypoint
+def agent_invoke(payload, context):
+    """Handle agent invocations in agent core runtime"""
+    print("Received payload", payload)
+    print("Received context", context)
+
+    # Extract query from payload
+    # Assuming standard dictionary payload, but handling cases where it might be wrapped
+    query = payload.get("query") or payload.get("input") or payload.get("prompt")
+    
+    if not query:
+        return {"error": "No query provided in payload"}
+    
+    # Lazy load agent to avoid startup costs on import if unnecessary (though init happens global above mostly)
+    agent = get_agent()
+    
+    # Use the agent's query method
+    result = agent.query(query)
+    
+    # Return result
+    return result
 
 
 def main():
@@ -176,8 +207,8 @@ def main():
         print("   Get your API key from: https://aistudio.google.com/app/apikey")
         return
     
-    # Initialize agent
-    agent = RAGAgentGemini()
+    # Initialize agent via singleton getter
+    agent = get_agent()
     
     # Example queries
     print("=" * 60)
@@ -207,4 +238,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    app.run()
